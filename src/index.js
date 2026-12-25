@@ -25,7 +25,7 @@ export const WEBFLOW_AUTHORIZE_URL = 'https://webflow.com/oauth/authorize';
 export const WEBFLOW_TOKEN_URL = 'https://api.webflow.com/oauth/access_token';
 export const WEBFLOW_SITES_URL = 'https://api.webflow.com/v2/sites';
 export const WEBFLOW_API_BASE_URL = 'https://api.webflow.com/v2';
-export const WEBFLOW_SCOPES = ['sites:read', 'custom_code:write', 'forms:read'];
+export const WEBFLOW_SCOPES = ['sites:read', 'custom_code:read', 'custom_code:write', 'forms:read'];
 
 export const REWUU_SCRIPT_DISPLAY_NAME = 'RewuuFeedbackForms';
 export const REWUU_SCRIPT_VERSION = '1.0.0';
@@ -535,11 +535,13 @@ async function applyRewuuSnippet(fetchImpl, { siteId, accessToken, snippet, vers
       headers: webflowHeaders(accessToken),
     });
     const currentData = await readJson(currentResponse);
-    if (!currentResponse.ok || !currentData || !Array.isArray(currentData.scripts)) {
+    const noCustomCodeYet = currentResponse.status === 404;
+    if (!noCustomCodeYet && (!currentResponse.ok || !currentData || !Array.isArray(currentData.scripts))) {
       return { ok: false, stage: 'read', status: currentResponse.status || 502 };
     }
+    const currentScripts = noCustomCodeYet ? [] : currentData.scripts;
 
-    const others = currentData.scripts
+    const others = currentScripts
       .filter((script) => script && script.id !== scriptId)
       .map(toAppliedScript)
       .filter(Boolean);
@@ -595,13 +597,15 @@ async function removeRewuuSnippet(fetchImpl, { siteId, accessToken }) {
       headers: webflowHeaders(accessToken),
     });
     const currentData = await readJson(currentResponse);
-    if (!currentResponse.ok || !currentData || !Array.isArray(currentData.scripts)) {
+    const noCustomCode = currentResponse.status === 404;
+    if (!noCustomCode && (!currentResponse.ok || !currentData || !Array.isArray(currentData.scripts))) {
       return { ok: false, stage: 'read', status: currentResponse.status || 502 };
     }
+    const currentScripts = noCustomCode ? [] : currentData.scripts;
 
     const removed = [];
     const remaining = [];
-    for (const script of currentData.scripts) {
+    for (const script of currentScripts) {
       const item = toAppliedScript(script);
       if (!item) continue;
       if (rewuuIds.has(item.id)) removed.push(item.id);

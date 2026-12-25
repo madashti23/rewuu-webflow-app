@@ -14,9 +14,9 @@ Rewuu Feedback Forms is **AI customer feedback software** that adds adaptive fee
 
 ## What this app does
 
-- Connects a Webflow site through OAuth with the scopes `sites:read custom_code:write forms:read`.
+- Connects a Webflow site through OAuth with the scopes `sites:read custom_code:read custom_code:write forms:read`.
 - Lists the Webflow sites the account authorized.
-- Registers the script-free Rewuu Feedback Forms button/link snippet with Webflow's **Custom Code API** (`POST /v2/sites/{site_id}/registered_scripts/inline`) and applies it to the chosen site (`PUT /v2/sites/{site_id}/custom_code`), so installation is fully programmatic and needs no manual theme-code edits.
+- Registers the script-free Rewuu Feedback Forms button/link snippet with Webflow's **Custom Code API** (`POST /v2/sites/{site_id}/registered_scripts/inline`) and applies it to the chosen site (`PUT /v2/sites/{site_id}/custom_code`), so installation is fully programmatic and needs no manual theme-code edits. A site with no Custom Code block yet returns 404 from `GET /v2/sites/{site_id}/custom_code`; the app treats that as an empty script list and creates the block with the first `PUT`.
 - Removes the applied Rewuu snippet through the Custom Code API on uninstall or disconnect: the app reads the registered scripts, finds its own Rewuu script, and updates the site's Custom Code to drop it while keeping any other applied scripts.
 - Validates Rewuu form links and builds a responsive, script-free HTML anchor snippet.
 
@@ -138,7 +138,7 @@ The Worker is deployed on the Cloudflare Workers Free plan with no KV namespaces
 
 - **Install / OAuth start URL:** `https://rewuu-feedback-forms.madashti23.workers.dev/oauth/start`
 - **OAuth redirect URI:** `https://rewuu-feedback-forms.madashti23.workers.dev/oauth/callback`
-- **Scopes:** `sites:read`, `custom_code:write`, `forms:read`
+- **Scopes:** `sites:read`, `custom_code:read`, `custom_code:write`, `forms:read`
 
 ## License
 

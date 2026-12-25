@@ -65,7 +65,7 @@ function apiRequest(path, { method = 'POST', secret = 'sync-secret-test', body }
  * Mock for the Webflow Custom Code API endpoints used by the Worker.
  * Tracks applied custom code and registered scripts the same way Webflow does.
  */
-function makeCustomCodeMock({ applied = [], registered = [], failOn } = {}) {
+function makeCustomCodeMock({ applied = [], registered = [], failOn, missingCustomCodeWhenEmpty = false } = {}) {
   const state = {
     applied: applied.map((script) => ({ ...script })),
     registered: registered.map((script) => ({ ...script })),
@@ -97,6 +97,9 @@ function makeCustomCodeMock({ applied = [], registered = [], failOn } = {}) {
     }
 
     if (url === `${SITE_BASE}/custom_code` && method === 'GET') {
+      if (missingCustomCodeWhenEmpty && state.applied.length === 0) {
+        return jsonResponse({ message: 'Requested resource not found: Custom code block not found', code: 'resource_not_found' }, 404);
+      }
       return jsonResponse({ scripts: state.applied });
     }
 
@@ -421,6 +424,38 @@ test('POST /api/embed-config registers and applies the snippet through the Custo
 
   assert.equal(mock.state.applied.length, 2);
   assert.ok(mock.state.applied.some((script) => script.id === 'rewuufeedbackforms' && script.location === 'footer'));
+});
+
+test('POST /api/embed-config treats a missing Custom Code block (404) as empty and applies the first script', async () => {
+  const mock = makeCustomCodeMock({ missingCustomCodeWhenEmpty: true });
+  assert.equal(mock.state.applied.length, 0);
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/embed-config', {
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
+    }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  assert.equal(payload.applied.script_id, 'rewuufeedbackforms');
+  assert.deepEqual(mock.state.applied.map((script) => script.id), ['rewuufeedbackforms']);
+});
+
+test('POST /api/uninstall treats a missing Custom Code block (404) as nothing to remove', async () => {
+  const mock = makeCustomCodeMock({
+    missingCustomCodeWhenEmpty: true,
+    registered: [{ id: 'rewuufeedbackforms', displayName: REWUU_SCRIPT_DISPLAY_NAME, version: '1.0.0' }],
+  });
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/uninstall', { body: { site_id: SITE_ID, access_token: ACCESS_TOKEN } }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.deepEqual(payload, { ok: true, site_id: SITE_ID, removed: [], removed_count: 0, remaining_scripts: 0 });
 });
 
 test('POST /api/embed-config accepts the x-rewuu-sync-secret header, escapes labels, and allows a version', async () => {
