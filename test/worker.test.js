@@ -6,17 +6,23 @@ import {
   createWorker,
   buildEmbedSnippet,
   validateFormUrl,
+  validateSiteId,
   SERVICE_NAME,
   STATE_COOKIE,
   WEBFLOW_AUTHORIZE_URL,
+  WEBFLOW_API_BASE_URL,
   WEBFLOW_SCOPES,
   WEBFLOW_SITES_URL,
   WEBFLOW_TOKEN_URL,
+  REWUU_SCRIPT_DISPLAY_NAME,
 } from '../src/index.js';
 import { scanPublicCopy } from '../scripts/wording-scan.mjs';
 
 const WORKER_ORIGIN = 'https://rewuu-feedback-forms.madashti23.workers.dev';
 const REDIRECT_URI = `${WORKER_ORIGIN}/oauth/callback`;
+const SITE_ID = 'site_1';
+const ACCESS_TOKEN = 'wf-token';
+const SITE_BASE = `${WEBFLOW_API_BASE_URL}/sites/${SITE_ID}`;
 
 function makeEnv(overrides = {}) {
   return {
@@ -45,6 +51,66 @@ function callbackRequest(state = 'state-value', code = 'code-value', cookieState
   });
 }
 
+function apiRequest(path, { method = 'POST', secret = 'sync-secret-test', body } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (secret) headers.authorization = `Bearer ${secret}`;
+  return request(path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+/**
+ * Mock for the Webflow Custom Code API endpoints used by the Worker.
+ * Tracks applied custom code and registered scripts the same way Webflow does.
+ */
+function makeCustomCodeMock({ applied = [], registered = [], failOn } = {}) {
+  const state = {
+    applied: applied.map((script) => ({ ...script })),
+    registered: registered.map((script) => ({ ...script })),
+  };
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const parsedBody = typeof init.body === 'string' && init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ url, method, headers: init.headers || {}, body: parsedBody });
+    if (failOn && failOn(method, url)) {
+      return jsonResponse({ message: 'upstream failure' }, 500);
+    }
+
+    if (url === `${SITE_BASE}/registered_scripts/inline` && method === 'POST') {
+      const script = {
+        id: 'rewuufeedbackforms',
+        displayName: parsedBody.displayName,
+        version: parsedBody.version,
+        canCopy: false,
+        hostedLocation: `https://cdn.webflow.io/${SITE_ID}/rewuufeedbackforms/${parsedBody.version}.js`,
+      };
+      state.registered = state.registered.filter((item) => item.id !== script.id);
+      state.registered.push(script);
+      return jsonResponse(script, 201);
+    }
+
+    if (url === `${SITE_BASE}/registered_scripts` && method === 'GET') {
+      return jsonResponse({ registeredScripts: state.registered, pagination: { limit: 100, offset: 0, total: state.registered.length } });
+    }
+
+    if (url === `${SITE_BASE}/custom_code` && method === 'GET') {
+      return jsonResponse({ scripts: state.applied });
+    }
+
+    if (url === `${SITE_BASE}/custom_code` && method === 'PUT') {
+      assert.ok(Array.isArray(parsedBody?.scripts), 'PUT custom_code must send a scripts array');
+      state.applied = parsedBody.scripts.map((script) => ({ ...script }));
+      return jsonResponse({ scripts: state.applied });
+    }
+
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+  return { fetchImpl, state, calls };
+}
+
 test('GET /health returns the service health payload', async () => {
   const response = await createWorker().fetch(request('/health'), makeEnv());
   assert.equal(response.status, 200);
@@ -52,18 +118,22 @@ test('GET /health returns the service health payload', async () => {
   assert.equal(SERVICE_NAME, 'rewuu-webflow-app');
 });
 
-test('GET / serves the landing page with required links and wording', async () => {
+test('GET / serves the landing page with required links and programmatic install wording', async () => {
   const response = await createWorker().fetch(request('/'), makeEnv());
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /text\/html/);
   const body = await response.text();
   assert.match(body, /Rewuu Feedback Forms/);
   assert.match(body, /AI customer feedback software/);
+  assert.match(body, /Custom Code API/);
   assert.match(body, /href="https:\/\/rewuu\.com"/);
   assert.match(body, /href="https:\/\/rewuu\.com\/privacy"/);
   assert.match(body, /href="https:\/\/rewuu\.com\/terms"/);
   assert.match(body, /href="\/oauth\/start"/);
+  assert.match(body, /removed from the site/i);
   assert.doesNotMatch(body, /<script/i);
+  assert.doesNotMatch(body, /\bpaste\b/i);
+  assert.doesNotMatch(body, /copy-and-paste/i);
   assert.deepEqual(scanPublicCopy(body), []);
 });
 
@@ -177,9 +247,13 @@ test('GET /oauth/callback exchanges the code and lists authorized sites', async 
   assert.match(body, /Acme Studio/);
   assert.match(body, /acme-studio\.webflow\.io/);
   assert.match(body, /Beta &lt;Shop&gt;/);
-  assert.match(body, /Custom Code/);
+  assert.match(body, /Custom Code API/);
+  assert.match(body, /Uninstall and cleanup/);
+  assert.match(body, /removed from the site through the Webflow Custom Code API/);
   assert.match(body, /https:\/\/rewuu\.com\/f\//);
   assert.doesNotMatch(body, /<script/i);
+  assert.doesNotMatch(body, /\bpaste\b/i);
+  assert.doesNotMatch(body, /copy-and-paste/i);
   assert.match(response.headers.get('set-cookie'), new RegExp(`${STATE_COOKIE}=;`));
   assert.match(response.headers.get('set-cookie'), /Max-Age=0/);
   assert.deepEqual(scanPublicCopy(body), []);
@@ -247,83 +321,147 @@ test('GET /oauth/callback still succeeds with a note when the site list fails', 
 });
 
 test('POST /api/embed-config fails closed when the sync secret is unset', async () => {
-  const response = await createWorker().fetch(
-    request('/api/embed-config', {
-      method: 'POST',
-      headers: { authorization: 'Bearer anything', 'content-type': 'application/json' },
-      body: JSON.stringify({ form_url: 'https://rewuu.com/f/demo' }),
+  let called = false;
+  const worker = createWorker({ fetchImpl: async () => { called = true; return jsonResponse({}); } });
+  const response = await worker.fetch(
+    apiRequest('/api/embed-config', {
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
     }),
     makeEnv({ REWUU_SYNC_SECRET: undefined }),
   );
   assert.equal(response.status, 503);
   const payload = await response.json();
   assert.equal(payload.ok, false);
+  assert.equal(called, false);
 });
 
-test('POST /api/embed-config rejects missing or wrong credentials', async () => {
-  const worker = createWorker();
-  const body = JSON.stringify({ form_url: 'https://rewuu.com/f/demo' });
-  const missing = await worker.fetch(
-    request('/api/embed-config', { method: 'POST', headers: { 'content-type': 'application/json' }, body }),
-    makeEnv(),
-  );
+test('POST /api/embed-config rejects missing or wrong credentials before calling Webflow', async () => {
+  let called = false;
+  const worker = createWorker({ fetchImpl: async () => { called = true; return jsonResponse({}); } });
+  const body = { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' };
+  const missing = await worker.fetch(apiRequest('/api/embed-config', { secret: null, body }), makeEnv());
   assert.equal(missing.status, 401);
-  const wrong = await worker.fetch(
-    request('/api/embed-config', {
-      method: 'POST',
-      headers: { authorization: 'Bearer wrong', 'content-type': 'application/json' },
-      body,
-    }),
-    makeEnv(),
-  );
+  const wrong = await worker.fetch(apiRequest('/api/embed-config', { secret: 'wrong', body }), makeEnv());
   assert.equal(wrong.status, 401);
+  assert.equal(called, false);
 });
 
-test('POST /api/embed-config accepts Bearer and x-rewuu-sync-secret auth', async () => {
-  const worker = createWorker();
-  const body = JSON.stringify({ form_url: 'https://rewuu.com/f/demo', label: 'Tell us what you think' });
-  for (const headers of [
-    { authorization: 'Bearer sync-secret-test', 'content-type': 'application/json' },
-    { 'x-rewuu-sync-secret': 'sync-secret-test', 'content-type': 'application/json' },
-  ]) {
-    const response = await worker.fetch(request('/api/embed-config', { method: 'POST', headers, body }), makeEnv());
-    assert.equal(response.status, 200);
-    const payload = await response.json();
-    assert.equal(payload.ok, true);
-    assert.equal(payload.form_url, 'https://rewuu.com/f/demo');
-    assert.match(payload.snippet, /href="https:\/\/rewuu\.com\/f\/demo"/);
-    assert.match(payload.snippet, /rel="noopener noreferrer"/);
-    assert.match(payload.snippet, /Tell us what you think/);
-    assert.doesNotMatch(payload.snippet, /<script/i);
-    assert.doesNotMatch(payload.snippet, /\son[a-z]+\s*=/i);
-    assert.doesNotMatch(payload.snippet, /javascript:/i);
+test('POST /api/embed-config requires valid site_id, access_token, form_url and label before applying', async () => {
+  let called = false;
+  const worker = createWorker({ fetchImpl: async () => { called = true; return jsonResponse({}); } });
+  const cases = [
+    { access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
+    { site_id: SITE_ID, form_url: 'https://rewuu.com/f/demo' },
+    { site_id: 'site/../../admin', access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
+    { site_id: SITE_ID, access_token: 'bad token', form_url: 'https://rewuu.com/f/demo' },
+    { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://evil.example/f/demo' },
+    { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'javascript:alert(1)' },
+    { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo', label: 'x'.repeat(81) },
+    { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo', label: 42 },
+    { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo', version: 'v1' },
+  ];
+  for (const body of cases) {
+    const response = await worker.fetch(apiRequest('/api/embed-config', { body }), makeEnv());
+    assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(body)}`);
   }
+  assert.equal(called, false);
 });
 
-test('POST /api/embed-config escapes the label and rejects unsafe labels', async () => {
-  const worker = createWorker();
-  const ok = await worker.fetch(
-    request('/api/embed-config', {
-      method: 'POST',
-      headers: { authorization: 'Bearer sync-secret-test', 'content-type': 'application/json' },
-      body: JSON.stringify({ form_url: 'https://rewuu.com/f/demo', label: '<b>Hi</b> & "friends"' }),
+test('POST /api/embed-config registers and applies the snippet through the Custom Code API', async () => {
+  const mock = makeCustomCodeMock({
+    applied: [
+      { id: 'existing-app-script', location: 'header', version: '2.0.0', attributes: { async: 'true' } },
+    ],
+  });
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/embed-config', {
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
     }),
     makeEnv(),
   );
-  assert.equal(ok.status, 200);
-  const payload = await ok.json();
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  assert.equal(payload.form_url, 'https://rewuu.com/f/demo');
+  assert.match(payload.snippet, /href="https:\/\/rewuu\.com\/f\/demo"/);
+  assert.match(payload.snippet, /rel="noopener noreferrer"/);
+  assert.doesNotMatch(payload.snippet, /<script/i);
+  assert.doesNotMatch(payload.snippet, /\son[a-z]+\s*=/i);
+  assert.doesNotMatch(payload.snippet, /javascript:/i);
+  assert.deepEqual(scanPublicCopy(payload.snippet), []);
+  assert.deepEqual(payload.applied, {
+    site_id: SITE_ID,
+    script_id: 'rewuufeedbackforms',
+    version: '1.0.0',
+    location: 'footer',
+  });
+
+  assert.equal(mock.calls.length, 3);
+  const [registerCall, readCall, applyCall] = mock.calls;
+  assert.equal(registerCall.method, 'POST');
+  assert.equal(registerCall.url, `${SITE_BASE}/registered_scripts/inline`);
+  assert.equal(registerCall.headers.authorization, `Bearer ${ACCESS_TOKEN}`);
+  assert.equal(registerCall.body.displayName, REWUU_SCRIPT_DISPLAY_NAME);
+  assert.equal(registerCall.body.version, '1.0.0');
+  assert.equal(registerCall.body.sourceCode, payload.snippet);
+  assert.equal(registerCall.body.sourceCode.length <= 2000, true);
+
+  assert.equal(readCall.method, 'GET');
+  assert.equal(readCall.url, `${SITE_BASE}/custom_code`);
+  assert.equal(readCall.headers.authorization, `Bearer ${ACCESS_TOKEN}`);
+
+  assert.equal(applyCall.method, 'PUT');
+  assert.equal(applyCall.url, `${SITE_BASE}/custom_code`);
+  assert.equal(applyCall.headers.authorization, `Bearer ${ACCESS_TOKEN}`);
+  assert.deepEqual(applyCall.body.scripts, [
+    { id: 'existing-app-script', location: 'header', version: '2.0.0', attributes: { async: 'true' } },
+    { id: 'rewuufeedbackforms', location: 'footer', version: '1.0.0', attributes: {} },
+  ]);
+
+  assert.equal(mock.state.applied.length, 2);
+  assert.ok(mock.state.applied.some((script) => script.id === 'rewuufeedbackforms' && script.location === 'footer'));
+});
+
+test('POST /api/embed-config accepts the x-rewuu-sync-secret header, escapes labels, and allows a version', async () => {
+  const mock = makeCustomCodeMock();
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    request('/api/embed-config', {
+      method: 'POST',
+      headers: { 'x-rewuu-sync-secret': 'sync-secret-test', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        site_id: SITE_ID,
+        access_token: ACCESS_TOKEN,
+        form_url: 'https://rewuu.com/f/demo',
+        label: '<b>Hi</b> & "friends"',
+        version: '1.2.3',
+      }),
+    }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
   assert.match(payload.snippet, /&lt;b&gt;Hi&lt;\/b&gt; &amp; &quot;friends&quot;/);
   assert.doesNotMatch(payload.snippet, /<b>/);
+  assert.equal(payload.applied.version, '1.2.3');
+  assert.equal(mock.state.applied[0].version, '1.2.3');
+});
 
-  const tooLong = await worker.fetch(
-    request('/api/embed-config', {
-      method: 'POST',
-      headers: { authorization: 'Bearer sync-secret-test', 'content-type': 'application/json' },
-      body: JSON.stringify({ form_url: 'https://rewuu.com/f/demo', label: 'x'.repeat(81) }),
+test('POST /api/embed-config replaces a previously applied Rewuu script instead of duplicating it', async () => {
+  const mock = makeCustomCodeMock({
+    applied: [{ id: 'rewuufeedbackforms', location: 'footer', version: '1.0.0', attributes: {} }],
+  });
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/embed-config', {
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/updated' },
     }),
     makeEnv(),
   );
-  assert.equal(tooLong.status, 400);
+  assert.equal(response.status, 200);
+  assert.equal(mock.state.applied.length, 1);
+  assert.equal(mock.state.applied[0].id, 'rewuufeedbackforms');
 });
 
 test('POST /api/embed-config rejects invalid JSON and non-object bodies', async () => {
@@ -361,10 +499,8 @@ test('POST /api/embed-config rejects form URLs outside https://rewuu.com/f/', as
   ];
   for (const formUrl of rejected) {
     const response = await worker.fetch(
-      request('/api/embed-config', {
-        method: 'POST',
-        headers: { authorization: 'Bearer sync-secret-test', 'content-type': 'application/json' },
-        body: JSON.stringify({ form_url: formUrl }),
+      apiRequest('/api/embed-config', {
+        body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: formUrl },
       }),
       makeEnv(),
     );
@@ -372,21 +508,232 @@ test('POST /api/embed-config rejects form URLs outside https://rewuu.com/f/', as
   }
 });
 
-test('validateFormUrl and buildEmbedSnippet are safe standalone helpers', () => {
+test('POST /api/embed-config returns 502 when any Custom Code API step fails', async () => {
+  const cases = [
+    {
+      failOn: (method, url) => method === 'POST' && url.endsWith('/registered_scripts/inline'),
+      code: 'custom_code_register_failed',
+    },
+    {
+      failOn: (method, url) => method === 'GET' && url.endsWith('/custom_code'),
+      code: 'custom_code_read_failed',
+    },
+    {
+      failOn: (method, url) => method === 'PUT' && url.endsWith('/custom_code'),
+      code: 'custom_code_apply_failed',
+    },
+  ];
+  for (const { failOn, code } of cases) {
+    const mock = makeCustomCodeMock({ failOn });
+    const worker = createWorker({ fetchImpl: mock.fetchImpl });
+    const response = await worker.fetch(
+      apiRequest('/api/embed-config', {
+        body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
+      }),
+      makeEnv(),
+    );
+    assert.equal(response.status, 502);
+    const payload = await response.json();
+    assert.equal(payload.ok, false);
+    assert.equal(payload.error, code);
+  }
+});
+
+test('POST /api/embed-config returns 502 when the network request throws', async () => {
+  const worker = createWorker({
+    fetchImpl: async () => { throw new Error('network down'); },
+  });
+  const response = await worker.fetch(
+    apiRequest('/api/embed-config', {
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
+    }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 502);
+  const payload = await response.json();
+  assert.equal(payload.error, 'custom_code_network_failed');
+});
+
+test('POST /api/uninstall removes the applied Rewuu snippet and keeps other scripts', async () => {
+  const mock = makeCustomCodeMock({
+    applied: [
+      { id: 'rewuufeedbackforms', location: 'footer', version: '1.0.0', attributes: {} },
+      { id: 'existing-app-script', location: 'header', version: '2.0.0', attributes: { defer: 'true' } },
+    ],
+    registered: [
+      { id: 'rewuufeedbackforms', displayName: REWUU_SCRIPT_DISPLAY_NAME, version: '1.0.0' },
+      { id: 'existing-app-script', displayName: 'Existing App Script', version: '2.0.0' },
+    ],
+  });
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/uninstall', {
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN },
+    }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  assert.equal(payload.site_id, SITE_ID);
+  assert.deepEqual(payload.removed, ['rewuufeedbackforms']);
+  assert.equal(payload.removed_count, 1);
+  assert.equal(payload.remaining_scripts, 1);
+
+  assert.equal(mock.calls.length, 3);
+  assert.equal(mock.calls[0].method, 'GET');
+  assert.equal(mock.calls[0].url, `${SITE_BASE}/registered_scripts`);
+  assert.equal(mock.calls[1].method, 'GET');
+  assert.equal(mock.calls[1].url, `${SITE_BASE}/custom_code`);
+  assert.equal(mock.calls[2].method, 'PUT');
+  assert.equal(mock.calls[2].url, `${SITE_BASE}/custom_code`);
+  assert.deepEqual(mock.calls[2].body.scripts, [
+    { id: 'existing-app-script', location: 'header', version: '2.0.0', attributes: { defer: 'true' } },
+  ]);
+  assert.deepEqual(mock.state.applied.map((script) => script.id), ['existing-app-script']);
+});
+
+test('DELETE /api/embed-config removes the applied Rewuu snippet too', async () => {
+  const mock = makeCustomCodeMock({
+    applied: [{ id: 'rewuufeedbackforms', location: 'footer', version: '1.0.0', attributes: {} }],
+    registered: [{ id: 'rewuufeedbackforms', displayName: REWUU_SCRIPT_DISPLAY_NAME, version: '1.0.0' }],
+  });
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/embed-config', {
+      method: 'DELETE',
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN },
+    }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  assert.deepEqual(payload.removed, ['rewuufeedbackforms']);
+  assert.equal(payload.removed_count, 1);
+  assert.equal(payload.remaining_scripts, 0);
+  assert.deepEqual(mock.state.applied, []);
+});
+
+test('POST /api/uninstall is idempotent when no Rewuu snippet is applied', async () => {
+  const mock = makeCustomCodeMock({
+    applied: [{ id: 'existing-app-script', location: 'header', version: '2.0.0', attributes: {} }],
+    registered: [{ id: 'rewuufeedbackforms', displayName: REWUU_SCRIPT_DISPLAY_NAME, version: '1.0.0' }],
+  });
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/uninstall', { body: { site_id: SITE_ID, access_token: ACCESS_TOKEN } }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.ok, true);
+  assert.deepEqual(payload.removed, []);
+  assert.equal(payload.removed_count, 0);
+  assert.equal(payload.remaining_scripts, 1);
+  assert.equal(mock.calls.length, 2);
+  assert.deepEqual(mock.state.applied.map((script) => script.id), ['existing-app-script']);
+});
+
+test('POST /api/uninstall and DELETE /api/embed-config fail closed on auth', async () => {
+  let called = false;
+  const worker = createWorker({ fetchImpl: async () => { called = true; return jsonResponse({}); } });
+  const body = { site_id: SITE_ID, access_token: ACCESS_TOKEN };
+  for (const [path, method] of [['/api/uninstall', 'POST'], ['/api/embed-config', 'DELETE']]) {
+    const noSecret = await worker.fetch(
+      apiRequest(path, { method, body }),
+      makeEnv({ REWUU_SYNC_SECRET: undefined }),
+    );
+    assert.equal(noSecret.status, 503);
+    const wrongSecret = await worker.fetch(apiRequest(path, { method, secret: 'wrong', body }), makeEnv());
+    assert.equal(wrongSecret.status, 401);
+  }
+  assert.equal(called, false);
+});
+
+test('POST /api/uninstall validates site_id, access_token and JSON', async () => {
+  let called = false;
+  const worker = createWorker({ fetchImpl: async () => { called = true; return jsonResponse({}); } });
+  const cases = [
+    { access_token: ACCESS_TOKEN },
+    { site_id: SITE_ID },
+    { site_id: 'bad site', access_token: ACCESS_TOKEN },
+    { site_id: SITE_ID, access_token: '' },
+  ];
+  for (const body of cases) {
+    const response = await worker.fetch(apiRequest('/api/uninstall', { body }), makeEnv());
+    assert.equal(response.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+  }
+  const badJson = await worker.fetch(
+    request('/api/uninstall', {
+      method: 'POST',
+      headers: { authorization: 'Bearer sync-secret-test', 'content-type': 'application/json' },
+      body: 'not-json',
+    }),
+    makeEnv(),
+  );
+  assert.equal(badJson.status, 400);
+  assert.equal(called, false);
+});
+
+test('POST /api/uninstall returns 502 when the Custom Code API fails', async () => {
+  const cases = [
+    {
+      failOn: (method, url) => method === 'GET' && url.endsWith('/registered_scripts'),
+      code: 'custom_code_registered_scripts_failed',
+    },
+    {
+      failOn: (method, url) => method === 'PUT' && url.endsWith('/custom_code'),
+      code: 'custom_code_remove_failed',
+    },
+  ];
+  for (const { failOn, code } of cases) {
+    const mock = makeCustomCodeMock({
+      applied: [{ id: 'rewuufeedbackforms', location: 'footer', version: '1.0.0', attributes: {} }],
+      registered: [{ id: 'rewuufeedbackforms', displayName: REWUU_SCRIPT_DISPLAY_NAME, version: '1.0.0' }],
+      failOn,
+    });
+    const worker = createWorker({ fetchImpl: mock.fetchImpl });
+    const response = await worker.fetch(
+      apiRequest('/api/uninstall', { body: { site_id: SITE_ID, access_token: ACCESS_TOKEN } }),
+      makeEnv(),
+    );
+    assert.equal(response.status, 502);
+    const payload = await response.json();
+    assert.equal(payload.ok, false);
+    assert.equal(payload.error, code);
+  }
+});
+
+test('validateFormUrl, validateSiteId and buildEmbedSnippet are safe standalone helpers', () => {
   assert.equal(validateFormUrl('https://rewuu.com/f/demo').ok, true);
   assert.equal(validateFormUrl('https://rewuu.com/f/demo?source=site').ok, true);
   assert.equal(validateFormUrl('javascript:alert(1)').ok, false);
   assert.equal(validateFormUrl(null).ok, false);
+
+  assert.equal(validateSiteId('site_1').ok, true);
+  assert.equal(validateSiteId('580e63e98c9a982ac9b8b741').ok, true);
+  assert.equal(validateSiteId('').ok, false);
+  assert.equal(validateSiteId(null).ok, false);
+  assert.equal(validateSiteId('site/../../admin').ok, false);
+
   const snippet = buildEmbedSnippet('https://rewuu.com/f/demo');
   assert.match(snippet, /^<a /);
   assert.match(snippet, /rel="noopener noreferrer"/);
   assert.doesNotMatch(snippet, /<script/i);
 });
 
-test('POST /api/embed-config rejects non-POST methods and unknown API paths return 404', async () => {
+test('API routes reject unsupported methods and unknown paths return 404', async () => {
   const worker = createWorker();
-  const notAllowed = await worker.fetch(request('/api/embed-config'), makeEnv());
-  assert.equal(notAllowed.status, 405);
+  for (const [path, method] of [
+    ['/api/embed-config', 'GET'],
+    ['/api/embed-config', 'PUT'],
+    ['/api/uninstall', 'GET'],
+    ['/api/uninstall', 'DELETE'],
+  ]) {
+    const response = await worker.fetch(request(path, { method }), makeEnv());
+    assert.equal(response.status, 405, `expected 405 for ${method} ${path}`);
+  }
   const missing = await worker.fetch(request('/api/nope'), makeEnv());
   assert.equal(missing.status, 404);
   const pageMissing = await worker.fetch(request('/nope'), makeEnv());

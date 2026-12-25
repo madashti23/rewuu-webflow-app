@@ -6,7 +6,9 @@
  *   GET  /                   landing page
  *   GET  /oauth/start        CSRF state cookie + redirect to Webflow OAuth
  *   GET  /oauth/callback     state check, code exchange, lists authorized sites
- *   POST /api/embed-config   authenticated, validated script-free embed snippet
+ *   POST   /api/embed-config  authenticated; registers + applies the script-free snippet via the Custom Code API
+ *   DELETE /api/embed-config  authenticated; removes the applied Rewuu snippet via the Custom Code API
+ *   POST   /api/uninstall     authenticated; removes the applied Rewuu snippet on uninstall / disconnect
  */
 
 export const SERVICE_NAME = 'rewuu-webflow-app';
@@ -22,7 +24,13 @@ export const SUPPORT_EMAIL = 'madashti23@gmail.com';
 export const WEBFLOW_AUTHORIZE_URL = 'https://webflow.com/oauth/authorize';
 export const WEBFLOW_TOKEN_URL = 'https://api.webflow.com/oauth/access_token';
 export const WEBFLOW_SITES_URL = 'https://api.webflow.com/v2/sites';
+export const WEBFLOW_API_BASE_URL = 'https://api.webflow.com/v2';
 export const WEBFLOW_SCOPES = ['sites:read', 'custom_code:write', 'forms:read'];
+
+export const REWUU_SCRIPT_DISPLAY_NAME = 'RewuuFeedbackForms';
+export const REWUU_SCRIPT_VERSION = '1.0.0';
+export const REWUU_SCRIPT_LOCATION = 'footer';
+export const MAX_INLINE_SCRIPT_LENGTH = 2000;
 
 export const STATE_COOKIE = 'rewuu_wf_state';
 export const STATE_COOKIE_PATH = '/oauth';
@@ -177,19 +185,20 @@ function errorPage(title, message, status, extraHeaders = {}) {
 function landingPage() {
   return pageShell({
     title: `${APP_NAME} — ${CATEGORY}`,
-    description: `${APP_NAME} is AI customer feedback software that adds adaptive feedback forms to your Webflow site.`,
+    description: `${APP_NAME} is AI customer feedback software that installs adaptive feedback forms on your Webflow site through the Webflow Custom Code API.`,
     body: `<h1>${escapeHtml(APP_NAME)}</h1>
 <p><strong>AI customer feedback software</strong> that adds adaptive feedback forms to your Webflow site.</p>
-<p>Connect your Webflow site with OAuth, then place your published Rewuu form link in a script-free button or link. Customers answer in their own words, and Rewuu asks follow-up questions based on what they write. Your team reads every conversation in your Rewuu inbox.</p>
+<p>Connect your Webflow site with OAuth. ${escapeHtml(APP_NAME)} registers its script-free button or link snippet through the Webflow Custom Code API and applies it to the site you choose, so there is no theme-code editing step. Customers answer in their own words, and Rewuu asks follow-up questions based on what they write. Your team reads every conversation in your Rewuu inbox.</p>
 <a class="btn primary" href="/oauth/start">Connect Webflow</a>
 <a class="btn" href="${REWUU_SITE_URL}">Open Rewuu</a>
 <h2>How it works</h2>
 <ol>
 <li>Connect the Webflow site where you want to add a feedback form.</li>
-<li>Publish a form in Rewuu and copy its public link.</li>
-<li>Add a script-free link or button to your site through Webflow Custom Code.</li>
+<li>Publish a form in Rewuu and share its public link with your Rewuu workspace.</li>
+<li>Rewuu registers the script-free button or link snippet and applies it to your site through the Webflow Custom Code API.</li>
+<li>If you disconnect Rewuu or uninstall the app, the applied snippet is removed from the site through the Custom Code API automatically.</li>
 </ol>
-<p class="muted">The app adds no tracking scripts. You can remove it from your Webflow workspace at any time.</p>`,
+<p class="muted">The app adds no tracking scripts and stores no Webflow access tokens at rest. You can remove it from your Webflow workspace at any time.</p>`,
   });
 }
 
@@ -214,13 +223,14 @@ function connectedPage(sites, note = '') {
 ${note ? `<p class="muted">${escapeHtml(note)}</p>` : ''}
 <h2>Authorized sites</h2>
 ${siteMarkup}
-<h2>Add a feedback form to your site</h2>
+<h2>Install a feedback form on your site</h2>
 <ol>
-<li>In Rewuu, publish a feedback form and copy its public link. It starts with <code>https://rewuu.com/f/</code>.</li>
-<li>In Webflow, open the site you connected and add the link or button through Custom Code.</li>
-<li>Paste a script-free snippet such as <code>&lt;a href="https://rewuu.com/f/your-form"&gt;Share feedback&lt;/a&gt;</code>.</li>
+<li>In Rewuu, publish a feedback form. Its public link starts with <code>https://rewuu.com/f/</code>.</li>
+<li>Rewuu registers the script-free button or link snippet and applies it to the site you select through the Webflow Custom Code API.</li>
 <li>Publish the site, open it, and send a first response to confirm the form opens.</li>
 </ol>
+<h2>Uninstall and cleanup</h2>
+<p>When you disconnect Rewuu or uninstall the app, the Rewuu button or link is removed from the site through the Webflow Custom Code API. The site keeps working without it, and no tracking script is left behind.</p>
 <a class="btn primary" href="${REWUU_SITE_URL}">Open Rewuu</a>
 <a class="btn" href="/oauth/start">Connect another site</a>`,
   });
@@ -384,8 +394,14 @@ export function createWorker({ fetchImpl = (...args) => fetch(...args) } = {}) {
       }
 
       if (path === '/api/embed-config') {
+        if (method === 'POST') return handleEmbedConfig(request, env, fetchImpl);
+        if (method === 'DELETE') return handleUninstall(request, env, fetchImpl);
+        return json({ ok: false, error: 'method_not_allowed' }, 405);
+      }
+
+      if (path === '/api/uninstall') {
         if (method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405);
-        return handleEmbedConfig(request, env);
+        return handleUninstall(request, env, fetchImpl);
       }
 
       if (path.startsWith('/api/')) return json({ ok: false, error: 'not_found' }, 404);
@@ -394,7 +410,37 @@ export function createWorker({ fetchImpl = (...args) => fetch(...args) } = {}) {
   };
 }
 
-async function handleEmbedConfig(request, env) {
+const SITE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const SCRIPT_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,32})?$/;
+
+export function validateSiteId(value) {
+  if (typeof value !== 'string') return { ok: false, error: 'site_id must be a string' };
+  const siteId = value.trim();
+  if (!siteId) return { ok: false, error: 'site_id is required' };
+  if (!SITE_ID_PATTERN.test(siteId)) return { ok: false, error: 'site_id is invalid' };
+  return { ok: true, siteId };
+}
+
+function validateAccessToken(value) {
+  if (typeof value !== 'string') return { ok: false, error: 'access_token must be a string' };
+  const token = value.trim();
+  if (!token) return { ok: false, error: 'access_token is required' };
+  if (token.length > 4096 || /[\u0000-\u001f\u007f\s]/.test(token)) {
+    return { ok: false, error: 'access_token is invalid' };
+  }
+  return { ok: true, token };
+}
+
+function validateScriptVersion(value) {
+  if (typeof value !== 'string') return { ok: false, error: 'version must be a string' };
+  const version = value.trim();
+  if (!SCRIPT_VERSION_PATTERN.test(version) || version.length > 40) {
+    return { ok: false, error: 'version must be a SemVer string such as 1.0.0' };
+  }
+  return { ok: true, version };
+}
+
+function syncAuthFailure(request, env) {
   const expected = env.REWUU_SYNC_SECRET;
   if (typeof expected !== 'string' || !expected.trim()) {
     return jsonError(503, 'sync_not_configured', 'The sync secret is not configured on this Worker.');
@@ -406,16 +452,211 @@ async function handleEmbedConfig(request, env) {
   if (!provided || !safeEqual(provided, expected.trim())) {
     return jsonError(401, 'unauthorized', 'A valid sync secret is required.');
   }
+  return null;
+}
 
-  let body;
+async function readJsonBody(request) {
   try {
-    body = await request.json();
+    return { ok: true, body: await request.json() };
   } catch {
-    return jsonError(400, 'invalid_json', 'Send a JSON body.');
+    return { ok: false };
   }
+}
+
+async function readJson(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function webflowHeaders(token, withBody = false) {
+  const headers = {
+    authorization: `Bearer ${token}`,
+    accept: 'application/json',
+  };
+  if (withBody) headers['content-type'] = 'application/json';
+  return headers;
+}
+
+function toAppliedScript(script) {
+  if (!script || typeof script.id !== 'string' || !script.id) return null;
+  const location = script.location === 'header' ? 'header' : 'footer';
+  const version = typeof script.version === 'string' && script.version
+    ? script.version
+    : REWUU_SCRIPT_VERSION;
+  const item = { id: script.id, location, version };
+  if (script.attributes && typeof script.attributes === 'object' && !Array.isArray(script.attributes)) {
+    const attributes = {};
+    for (const [key, value] of Object.entries(script.attributes)) {
+      if (typeof value === 'string') attributes[key] = value;
+    }
+    if (Object.keys(attributes).length) item.attributes = attributes;
+  }
+  return item;
+}
+
+function isRewuuRegisteredScript(script) {
+  if (!script || typeof script !== 'object') return false;
+  const normalizedName = typeof script.displayName === 'string'
+    ? script.displayName.replace(/\s+/g, '').toLowerCase()
+    : '';
+  if (normalizedName === REWUU_SCRIPT_DISPLAY_NAME.toLowerCase()) return true;
+  const normalizedId = typeof script.id === 'string'
+    ? script.id.replace(/[^A-Za-z0-9]/g, '').toLowerCase()
+    : '';
+  return normalizedId === REWUU_SCRIPT_DISPLAY_NAME.toLowerCase();
+}
+
+async function applyRewuuSnippet(fetchImpl, { siteId, accessToken, snippet, version }) {
+  const base = `${WEBFLOW_API_BASE_URL}/sites/${encodeURIComponent(siteId)}`;
+  try {
+    const registerResponse = await fetchImpl(`${base}/registered_scripts/inline`, {
+      method: 'POST',
+      headers: webflowHeaders(accessToken, true),
+      body: JSON.stringify({
+        sourceCode: snippet,
+        version,
+        displayName: REWUU_SCRIPT_DISPLAY_NAME,
+      }),
+    });
+    const registerData = await readJson(registerResponse);
+    if (!registerResponse.ok || !registerData || typeof registerData.id !== 'string' || !registerData.id) {
+      return { ok: false, stage: 'register', status: registerResponse.status || 502 };
+    }
+    const scriptId = registerData.id;
+    const appliedVersion = typeof registerData.version === 'string' && registerData.version
+      ? registerData.version
+      : version;
+
+    const currentResponse = await fetchImpl(`${base}/custom_code`, {
+      method: 'GET',
+      headers: webflowHeaders(accessToken),
+    });
+    const currentData = await readJson(currentResponse);
+    if (!currentResponse.ok || !currentData || !Array.isArray(currentData.scripts)) {
+      return { ok: false, stage: 'read', status: currentResponse.status || 502 };
+    }
+
+    const others = currentData.scripts
+      .filter((script) => script && script.id !== scriptId)
+      .map(toAppliedScript)
+      .filter(Boolean);
+    const applied = {
+      id: scriptId,
+      location: REWUU_SCRIPT_LOCATION,
+      version: appliedVersion,
+      attributes: {},
+    };
+    const applyResponse = await fetchImpl(`${base}/custom_code`, {
+      method: 'PUT',
+      headers: webflowHeaders(accessToken, true),
+      body: JSON.stringify({ scripts: [...others, applied] }),
+    });
+    const applyData = await readJson(applyResponse);
+    if (!applyResponse.ok || !applyData || !Array.isArray(applyData.scripts)) {
+      return { ok: false, stage: 'apply', status: applyResponse.status || 502 };
+    }
+    const stored = applyData.scripts.find((script) => script && script.id === scriptId) || applied;
+    return {
+      ok: true,
+      applied: {
+        id: stored.id,
+        location: stored.location || applied.location,
+        version: stored.version || applied.version,
+      },
+    };
+  } catch {
+    return { ok: false, stage: 'network', status: 502 };
+  }
+}
+
+async function removeRewuuSnippet(fetchImpl, { siteId, accessToken }) {
+  const base = `${WEBFLOW_API_BASE_URL}/sites/${encodeURIComponent(siteId)}`;
+  try {
+    const listResponse = await fetchImpl(`${base}/registered_scripts`, {
+      method: 'GET',
+      headers: webflowHeaders(accessToken),
+    });
+    const listData = await readJson(listResponse);
+    if (!listResponse.ok || !listData || !Array.isArray(listData.registeredScripts)) {
+      return { ok: false, stage: 'registered_scripts', status: listResponse.status || 502 };
+    }
+    const rewuuIds = new Set();
+    for (const script of listData.registeredScripts) {
+      if (isRewuuRegisteredScript(script) && typeof script.id === 'string' && script.id) {
+        rewuuIds.add(script.id);
+      }
+    }
+
+    const currentResponse = await fetchImpl(`${base}/custom_code`, {
+      method: 'GET',
+      headers: webflowHeaders(accessToken),
+    });
+    const currentData = await readJson(currentResponse);
+    if (!currentResponse.ok || !currentData || !Array.isArray(currentData.scripts)) {
+      return { ok: false, stage: 'read', status: currentResponse.status || 502 };
+    }
+
+    const removed = [];
+    const remaining = [];
+    for (const script of currentData.scripts) {
+      const item = toAppliedScript(script);
+      if (!item) continue;
+      if (rewuuIds.has(item.id)) removed.push(item.id);
+      else remaining.push(item);
+    }
+    if (!removed.length) {
+      return { ok: true, removed: [], remaining: remaining.length };
+    }
+
+    const removeResponse = await fetchImpl(`${base}/custom_code`, {
+      method: 'PUT',
+      headers: webflowHeaders(accessToken, true),
+      body: JSON.stringify({ scripts: remaining }),
+    });
+    if (!removeResponse.ok) {
+      return { ok: false, stage: 'remove', status: removeResponse.status || 502 };
+    }
+    return { ok: true, removed, remaining: remaining.length };
+  } catch {
+    return { ok: false, stage: 'network', status: 502 };
+  }
+}
+
+function upstreamFailure(result) {
+  const messages = {
+    register: 'Webflow did not accept the inline snippet registration.',
+    read: 'Webflow did not return the applied Custom Code.',
+    apply: 'Webflow did not apply the snippet through the Custom Code API.',
+    remove: 'Webflow did not remove the applied snippet.',
+    registered_scripts: 'Webflow did not return the registered scripts for this site.',
+    network: 'We could not reach Webflow to update the Custom Code API.',
+  };
+  return jsonError(
+    502,
+    `custom_code_${result.stage}_failed`,
+    messages[result.stage] || 'The Webflow Custom Code API request failed.',
+  );
+}
+
+async function handleEmbedConfig(request, env, fetchImpl) {
+  const authFailure = syncAuthFailure(request, env);
+  if (authFailure) return authFailure;
+
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return jsonError(400, 'invalid_json', 'Send a JSON body.');
+  const body = parsed.body;
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return jsonError(400, 'invalid_body', 'Send a JSON object.');
   }
+
+  const site = validateSiteId(body.site_id);
+  if (!site.ok) return jsonError(400, 'invalid_site_id', site.error);
+  const token = validateAccessToken(body.access_token);
+  if (!token.ok) return jsonError(400, 'invalid_access_token', token.error);
+
   const checked = validateFormUrl(body.form_url ?? body.url);
   if (!checked.ok) return jsonError(400, 'invalid_form_url', checked.error);
 
@@ -428,10 +669,67 @@ async function handleEmbedConfig(request, env) {
     if (body.label.trim()) label = body.label.trim();
   }
 
+  let version = REWUU_SCRIPT_VERSION;
+  if (body.version !== undefined) {
+    const checkedVersion = validateScriptVersion(body.version);
+    if (!checkedVersion.ok) return jsonError(400, 'invalid_version', checkedVersion.error);
+    version = checkedVersion.version;
+  }
+
+  const snippet = buildEmbedSnippet(checked.url, label);
+  if (snippet.length > MAX_INLINE_SCRIPT_LENGTH) {
+    return jsonError(400, 'snippet_too_long', 'The snippet must be 2000 characters or fewer.');
+  }
+
+  const result = await applyRewuuSnippet(fetchImpl, {
+    siteId: site.siteId,
+    accessToken: token.token,
+    snippet,
+    version,
+  });
+  if (!result.ok) return upstreamFailure(result);
+
   return json({
     ok: true,
     form_url: checked.url,
-    snippet: buildEmbedSnippet(checked.url, label),
+    snippet,
+    applied: {
+      site_id: site.siteId,
+      script_id: result.applied.id,
+      version: result.applied.version,
+      location: result.applied.location,
+    },
+  });
+}
+
+async function handleUninstall(request, env, fetchImpl) {
+  const authFailure = syncAuthFailure(request, env);
+  if (authFailure) return authFailure;
+
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return jsonError(400, 'invalid_json', 'Send a JSON body.');
+  const body = parsed.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonError(400, 'invalid_body', 'Send a JSON object.');
+  }
+
+  const site = validateSiteId(body.site_id);
+  if (!site.ok) return jsonError(400, 'invalid_site_id', site.error);
+  const token = validateAccessToken(body.access_token);
+  if (!token.ok) return jsonError(400, 'invalid_access_token', token.error);
+
+  const result = await removeRewuuSnippet(fetchImpl, {
+    siteId: site.siteId,
+    accessToken: token.token,
+  });
+  if (!result.ok) return upstreamFailure(result);
+
+  return json({
+    ok: true,
+    site_id: site.siteId,
+    removed: result.removed,
+    removed_count: result.removed.length,
+    remaining_scripts: result.remaining,
   });
 }
 
