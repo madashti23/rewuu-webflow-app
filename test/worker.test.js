@@ -401,8 +401,10 @@ test('POST /api/embed-config registers and applies the snippet through the Custo
     location: 'footer',
   });
 
-  assert.equal(mock.calls.length, 3);
-  const [registerCall, readCall, applyCall] = mock.calls;
+  assert.equal(mock.calls.length, 4);
+  const [listCall, registerCall, readCall, applyCall] = mock.calls;
+  assert.equal(listCall.method, 'GET');
+  assert.equal(listCall.url, `${SITE_BASE}/registered_scripts`);
   assert.equal(registerCall.method, 'POST');
   assert.equal(registerCall.url, `${SITE_BASE}/registered_scripts/inline`);
   assert.equal(registerCall.headers.authorization, `Bearer ${ACCESS_TOKEN}`);
@@ -482,6 +484,26 @@ test('POST /api/embed-config accepts the x-rewuu-sync-secret header, escapes lab
   assert.doesNotMatch(payload.snippet, /<b>/);
   assert.equal(payload.applied.version, '1.2.3');
   assert.equal(mock.state.applied[0].version, '1.2.3');
+});
+
+test('POST /api/embed-config bumps the script version when the requested version is already registered', async () => {
+  const mock = makeCustomCodeMock({
+    registered: [
+      { id: 'rewuufeedbackforms', displayName: REWUU_SCRIPT_DISPLAY_NAME, version: '1.0.0' },
+    ],
+  });
+  const worker = createWorker({ fetchImpl: mock.fetchImpl });
+  const response = await worker.fetch(
+    apiRequest('/api/embed-config', {
+      body: { site_id: SITE_ID, access_token: ACCESS_TOKEN, form_url: 'https://rewuu.com/f/demo' },
+    }),
+    makeEnv(),
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.applied.version, '1.0.1');
+  const registerCall = mock.calls.find((call) => call.method === 'POST' && call.url.endsWith('/registered_scripts/inline'));
+  assert.equal(registerCall.body.version, '1.0.1');
 });
 
 test('POST /api/embed-config replaces a previously applied Rewuu script instead of duplicating it', async () => {

@@ -519,15 +519,43 @@ function isRewuuRegisteredScript(script) {
   return normalizedId === REWUU_SCRIPT_DISPLAY_NAME.toLowerCase();
 }
 
+function nextAvailableVersion(version, existingVersions) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!match) return version;
+  let major = Number(match[1]);
+  let minor = Number(match[2]);
+  let patch = Number(match[3]);
+  while (existingVersions.has(`${major}.${minor}.${patch}`)) patch += 1;
+  return `${major}.${minor}.${patch}`;
+}
+
 async function applyRewuuSnippet(fetchImpl, { siteId, accessToken, snippet, version }) {
   const base = `${WEBFLOW_API_BASE_URL}/sites/${encodeURIComponent(siteId)}`;
   try {
+    let registerVersion = version;
+    try {
+      const listResponse = await fetchImpl(`${base}/registered_scripts`, {
+        method: 'GET',
+        headers: webflowHeaders(accessToken),
+      });
+      const listData = await readJson(listResponse);
+      if (listResponse.ok && listData && Array.isArray(listData.registeredScripts)) {
+        const existingVersions = new Set(
+          listData.registeredScripts
+            .filter((script) => isRewuuRegisteredScript(script) && typeof script.version === 'string')
+            .map((script) => script.version)
+        );
+        registerVersion = nextAvailableVersion(version, existingVersions);
+      }
+    } catch {
+      registerVersion = version;
+    }
     const registerResponse = await fetchImpl(`${base}/registered_scripts/inline`, {
       method: 'POST',
       headers: webflowHeaders(accessToken, true),
       body: JSON.stringify({
         sourceCode: snippet,
-        version,
+        version: registerVersion,
         displayName: REWUU_SCRIPT_DISPLAY_NAME,
       }),
     });
@@ -538,7 +566,7 @@ async function applyRewuuSnippet(fetchImpl, { siteId, accessToken, snippet, vers
     const scriptId = registerData.id;
     const appliedVersion = typeof registerData.version === 'string' && registerData.version
       ? registerData.version
-      : version;
+      : registerVersion;
 
     const currentResponse = await fetchImpl(`${base}/custom_code`, {
       method: 'GET',

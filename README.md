@@ -17,6 +17,7 @@ Rewuu Feedback Forms is **AI customer feedback software** that adds adaptive fee
 - Connects a Webflow site through OAuth with the scopes `sites:read custom_code:read custom_code:write forms:read`.
 - Lists the Webflow sites the account authorized.
 - Registers a small Rewuu Feedback Forms feedback-link snippet with Webflow's **Custom Code API** (`POST /v2/sites/{site_id}/registered_scripts/inline`) and applies it to the chosen site (`PUT /v2/sites/{site_id}/custom_code`), so installation is fully programmatic and needs no manual theme-code edits. A site with no Custom Code block yet returns 404 from `GET /v2/sites/{site_id}/custom_code`; the app treats that as an empty script list and creates the block with the first `PUT`.
+- When a script version is already registered for the site, the app increments the patch version so a reinstall still succeeds.
 - Removes the applied Rewuu snippet through the Custom Code API on uninstall or disconnect: the app reads the registered scripts, finds its own Rewuu script, and updates the site's Custom Code to drop it while keeping any other applied scripts.
 - Validates Rewuu form links and builds a small JavaScript snippet that inserts one accessible feedback link into the published page (no tracking and no third-party libraries).
 
