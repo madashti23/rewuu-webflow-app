@@ -16,11 +16,11 @@ Rewuu Feedback Forms is **AI customer feedback software** that adds adaptive fee
 
 - Connects a Webflow site through OAuth with the scopes `sites:read custom_code:read custom_code:write forms:read`.
 - Lists the Webflow sites the account authorized.
-- Registers the script-free Rewuu Feedback Forms button/link snippet with Webflow's **Custom Code API** (`POST /v2/sites/{site_id}/registered_scripts/inline`) and applies it to the chosen site (`PUT /v2/sites/{site_id}/custom_code`), so installation is fully programmatic and needs no manual theme-code edits. A site with no Custom Code block yet returns 404 from `GET /v2/sites/{site_id}/custom_code`; the app treats that as an empty script list and creates the block with the first `PUT`.
+- Registers a small Rewuu Feedback Forms feedback-link snippet with Webflow's **Custom Code API** (`POST /v2/sites/{site_id}/registered_scripts/inline`) and applies it to the chosen site (`PUT /v2/sites/{site_id}/custom_code`), so installation is fully programmatic and needs no manual theme-code edits. A site with no Custom Code block yet returns 404 from `GET /v2/sites/{site_id}/custom_code`; the app treats that as an empty script list and creates the block with the first `PUT`.
 - Removes the applied Rewuu snippet through the Custom Code API on uninstall or disconnect: the app reads the registered scripts, finds its own Rewuu script, and updates the site's Custom Code to drop it while keeping any other applied scripts.
-- Validates Rewuu form links and builds a responsive, script-free HTML anchor snippet.
+- Validates Rewuu form links and builds a small JavaScript snippet that inserts one accessible feedback link into the published page (no tracking and no third-party libraries).
 
-The Worker adds no tracking scripts to a customer site and stores no Webflow access tokens at rest.
+The Worker adds no tracking to a customer site and stores no Webflow access tokens at rest.
 
 ## Routes
 
@@ -30,7 +30,7 @@ The Worker adds no tracking scripts to a customer site and stores no Webflow acc
 | `GET` | `/` | Landing page with links to Rewuu, Privacy, Terms, and the OAuth start route |
 | `GET` | `/oauth/start` | Sets an HttpOnly CSRF `state` cookie and redirects to `https://webflow.com/oauth/authorize` |
 | `GET` | `/oauth/callback` | Verifies `state`, exchanges the code at `https://api.webflow.com/oauth/access_token`, lists authorized sites, and explains programmatic install and uninstall cleanup |
-| `POST` | `/api/embed-config` | Requires `Authorization: Bearer <REWUU_SYNC_SECRET>` or `x-rewuu-sync-secret`; validates the site, token, and `https://rewuu.com/f/...` form URL, then registers and applies the script-free snippet through the Custom Code API |
+| `POST` | `/api/embed-config` | Requires `Authorization: Bearer <REWUU_SYNC_SECRET>` or `x-rewuu-sync-secret`; validates the site, token, and `https://rewuu.com/f/...` form URL, then registers and applies the feedback link snippet through the Custom Code API |
 | `DELETE` | `/api/embed-config` | Same authentication and body as `POST /api/uninstall`; removes the applied Rewuu snippet through the Custom Code API |
 | `POST` | `/api/uninstall` | Requires the sync secret; removes the applied Rewuu snippet from the site through the Custom Code API on uninstall or disconnect |
 
@@ -56,7 +56,7 @@ Response:
 {
   "ok": true,
   "form_url": "https://rewuu.com/f/your-form",
-  "snippet": "<a class=\"rewuu-feedback-button\" href=\"https://rewuu.com/f/your-form\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"display:inline-block;padding:12px 20px;border-radius:10px;background:#08090a;color:#f7f8f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:600;text-decoration:none;\">Share feedback</a>",
+  "snippet": "(function(){function m(){var a=document.createElement(\"a\");a.className=\"rewuu-feedback-button\";a.href=\"https://rewuu.com/f/your-form\";a.target=\"_blank\";a.rel=\"noopener noreferrer\";a.textContent=\"Share feedback\";a.style.cssText=\"display:inline-block;padding:12px 20px;border-radius:10px;background:#08090a;color:#f7f8f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:600;text-decoration:none;\";if(document.body){document.body.appendChild(a);}}if(document.body){m();}else{document.addEventListener(\"DOMContentLoaded\",m);}})();",
   "applied": {
     "site_id": "580e63e98c9a982ac9b8b741",
     "script_id": "rewuufeedbackforms",

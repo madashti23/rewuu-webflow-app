@@ -6,7 +6,7 @@
  *   GET  /                   landing page
  *   GET  /oauth/start        CSRF state cookie + redirect to Webflow OAuth
  *   GET  /oauth/callback     state check, code exchange, lists authorized sites
- *   POST   /api/embed-config  authenticated; registers + applies the script-free snippet via the Custom Code API
+ *   POST   /api/embed-config  authenticated; registers + applies the feedback link script via the Custom Code API
  *   DELETE /api/embed-config  authenticated; removes the applied Rewuu snippet via the Custom Code API
  *   POST   /api/uninstall     authenticated; removes the applied Rewuu snippet on uninstall / disconnect
  */
@@ -188,17 +188,17 @@ function landingPage() {
     description: `${APP_NAME} is AI customer feedback software that installs adaptive feedback forms on your Webflow site through the Webflow Custom Code API.`,
     body: `<h1>${escapeHtml(APP_NAME)}</h1>
 <p><strong>AI customer feedback software</strong> that adds adaptive feedback forms to your Webflow site.</p>
-<p>Connect your Webflow site with OAuth. ${escapeHtml(APP_NAME)} registers its script-free button or link snippet through the Webflow Custom Code API and applies it to the site you choose, so there is no theme-code editing step. Customers answer in their own words, and Rewuu asks follow-up questions based on what they write. Your team reads every conversation in your Rewuu inbox.</p>
+<p>Connect your Webflow site with OAuth. ${escapeHtml(APP_NAME)} registers its feedback link snippet through the Webflow Custom Code API and applies it to the site you choose, so there is no theme-code editing step. Customers answer in their own words, and Rewuu asks follow-up questions based on what they write. Your team reads every conversation in your Rewuu inbox.</p>
 <a class="btn primary" href="/oauth/start">Connect Webflow</a>
 <a class="btn" href="${REWUU_SITE_URL}">Open Rewuu</a>
 <h2>How it works</h2>
 <ol>
 <li>Connect the Webflow site where you want to add a feedback form.</li>
 <li>Publish a form in Rewuu and share its public link with your Rewuu workspace.</li>
-<li>Rewuu registers the script-free button or link snippet and applies it to your site through the Webflow Custom Code API.</li>
+<li>Rewuu registers a small feedback link snippet and applies it to your site through the Webflow Custom Code API.</li>
 <li>If you disconnect Rewuu or uninstall the app, the applied snippet is removed from the site through the Custom Code API automatically.</li>
 </ol>
-<p class="muted">The app adds no tracking scripts and stores no Webflow access tokens at rest. You can remove it from your Webflow workspace at any time.</p>`,
+<p class="muted">The app adds no tracking and stores no Webflow access tokens at rest. You can remove it from your Webflow workspace at any time.</p>`,
   });
 }
 
@@ -226,11 +226,11 @@ ${siteMarkup}
 <h2>Install a feedback form on your site</h2>
 <ol>
 <li>In Rewuu, publish a feedback form. Its public link starts with <code>https://rewuu.com/f/</code>.</li>
-<li>Rewuu registers the script-free button or link snippet and applies it to the site you select through the Webflow Custom Code API.</li>
+<li>Rewuu registers a small feedback link snippet and applies it to the site you select through the Webflow Custom Code API.</li>
 <li>Publish the site, open it, and send a first response to confirm the form opens.</li>
 </ol>
 <h2>Uninstall and cleanup</h2>
-<p>When you disconnect Rewuu or uninstall the app, the Rewuu button or link is removed from the site through the Webflow Custom Code API. The site keeps working without it, and no tracking script is left behind.</p>
+<p>When you disconnect Rewuu or uninstall the app, the Rewuu button or link is removed from the site through the Webflow Custom Code API. The site keeps working without it, and no tracking is left behind.</p>
 <a class="btn primary" href="${REWUU_SITE_URL}">Open Rewuu</a>
 <a class="btn" href="/oauth/start">Connect another site</a>`,
   });
@@ -258,9 +258,19 @@ export function validateFormUrl(value) {
   return { ok: true, url: url.toString() };
 }
 
+function jsString(value) {
+  return JSON.stringify(String(value))
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 export function buildEmbedSnippet(formUrl, label = 'Share feedback') {
   const text = label && label.trim() ? label.trim() : 'Share feedback';
-  return `<a class="rewuu-feedback-button" href="${escapeHtml(formUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 20px;border-radius:10px;background:#08090a;color:#f7f8f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:600;text-decoration:none;">${escapeHtml(text)}</a>`;
+  const style = "display:inline-block;padding:12px 20px;border-radius:10px;background:#08090a;color:#f7f8f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:600;text-decoration:none;";
+  return `(function(){function m(){var a=document.createElement("a");a.className="rewuu-feedback-button";a.href=${jsString(formUrl)};a.target="_blank";a.rel="noopener noreferrer";a.textContent=${jsString(text)};a.style.cssText=${jsString(style)};if(document.body){document.body.appendChild(a);}}if(document.body){m();}else{document.addEventListener("DOMContentLoaded",m);}})();`;
 }
 
 function redirectUriFor(env, requestUrl) {

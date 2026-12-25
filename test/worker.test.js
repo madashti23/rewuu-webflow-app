@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 import {
   createWorker,
@@ -477,7 +478,7 @@ test('POST /api/embed-config accepts the x-rewuu-sync-secret header, escapes lab
   );
   assert.equal(response.status, 200);
   const payload = await response.json();
-  assert.match(payload.snippet, /&lt;b&gt;Hi&lt;\/b&gt; &amp; &quot;friends&quot;/);
+  assert.ok(payload.snippet.includes('a.textContent="\\u003cb\\u003eHi\\u003c/b\\u003e \\u0026 \\"friends\\""'));
   assert.doesNotMatch(payload.snippet, /<b>/);
   assert.equal(payload.applied.version, '1.2.3');
   assert.equal(mock.state.applied[0].version, '1.2.3');
@@ -753,9 +754,29 @@ test('validateFormUrl, validateSiteId and buildEmbedSnippet are safe standalone 
   assert.equal(validateSiteId('site/../../admin').ok, false);
 
   const snippet = buildEmbedSnippet('https://rewuu.com/f/demo');
-  assert.match(snippet, /^<a /);
+  assert.match(snippet, /^\(function\(\)\{/);
+  assert.match(snippet, /rewuu-feedback-button/);
   assert.match(snippet, /rel="noopener noreferrer"/);
   assert.doesNotMatch(snippet, /<script/i);
+  assert.doesNotThrow(() => new Function(snippet));
+});
+
+test('buildEmbedSnippet executes and appends one safe feedback link to the page', () => {
+  const appended = [];
+  const fakeDocument = {
+    body: { appendChild: (el) => appended.push(el) },
+    createElement: (tag) => ({ tagName: tag, style: {} }),
+    addEventListener: () => {},
+  };
+  vm.runInNewContext(buildEmbedSnippet('https://rewuu.com/f/demo', 'Share feedback'), { document: fakeDocument });
+  assert.equal(appended.length, 1);
+  const link = appended[0];
+  assert.equal(link.tagName, 'a');
+  assert.equal(link.className, 'rewuu-feedback-button');
+  assert.equal(link.href, 'https://rewuu.com/f/demo');
+  assert.equal(link.target, '_blank');
+  assert.equal(link.rel, 'noopener noreferrer');
+  assert.equal(link.textContent, 'Share feedback');
 });
 
 test('API routes reject unsupported methods and unknown paths return 404', async () => {
