@@ -25,7 +25,7 @@ export const WEBFLOW_AUTHORIZE_URL = 'https://webflow.com/oauth/authorize';
 export const WEBFLOW_TOKEN_URL = 'https://api.webflow.com/oauth/access_token';
 export const WEBFLOW_SITES_URL = 'https://api.webflow.com/v2/sites';
 export const WEBFLOW_API_BASE_URL = 'https://api.webflow.com/v2';
-export const WEBFLOW_SCOPES = ['sites:read', 'custom_code:read', 'custom_code:write', 'forms:read'];
+export const WEBFLOW_SCOPES = ['sites:read', 'custom_code:read', 'custom_code:write'];
 
 export const REWUU_SCRIPT_DISPLAY_NAME = 'RewuuFeedbackForms';
 export const REWUU_SCRIPT_VERSION = '1.0.0';
