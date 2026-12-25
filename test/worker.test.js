@@ -15,7 +15,7 @@ import {
 } from '../src/index.js';
 import { scanPublicCopy } from '../scripts/wording-scan.mjs';
 
-const WORKER_ORIGIN = 'https://rewuu-webflow-app.madashti23.workers.dev';
+const WORKER_ORIGIN = 'https://rewuu-feedback-forms.madashti23.workers.dev';
 const REDIRECT_URI = `${WORKER_ORIGIN}/oauth/callback`;
 
 function makeEnv(overrides = {}) {

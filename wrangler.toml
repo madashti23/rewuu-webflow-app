@@ -1,7 +1,7 @@
 # Cloudflare Worker configuration for the Rewuu Feedback Forms Webflow app.
 # Deploy on the Workers Free plan: no KV, no paid features, zero dependencies.
 
-name = "rewuu-webflow-app"
+name = "rewuu-feedback-forms"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
@@ -10,7 +10,7 @@ workers_dev = true
 REWUU_SITE_URL = "https://rewuu.com"
 REWUU_PRIVACY_URL = "https://rewuu.com/privacy"
 REWUU_TERMS_URL = "https://rewuu.com/terms"
-REDIRECT_URI = "https://rewuu-webflow-app.madashti23.workers.dev/oauth/callback"
+REDIRECT_URI = "https://rewuu-feedback-forms.madashti23.workers.dev/oauth/callback"
 
 # Secrets — set with `npx wrangler secret put <NAME>` and never commit them:
 #   WEBFLOW_CLIENT_ID       Client ID from the Webflow App settings

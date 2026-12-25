@@ -61,7 +61,7 @@ The endpoint fails closed with `503` when `REWUU_SYNC_SECRET` is not set, and re
 | `WEBFLOW_CLIENT_ID` | Secret | Client ID from the Webflow App settings |
 | `WEBFLOW_CLIENT_SECRET` | Secret | Client Secret from the Webflow App settings |
 | `REWUU_SYNC_SECRET` | Secret | Shared secret for `POST /api/embed-config` |
-| `REDIRECT_URI` | Var | `https://rewuu-webflow-app.madashti23.workers.dev/oauth/callback` |
+| `REDIRECT_URI` | Var | `https://rewuu-feedback-forms.madashti23.workers.dev/oauth/callback` |
 | `REWUU_SITE_URL` | Var | `https://rewuu.com` |
 | `REWUU_PRIVACY_URL` | Var | `https://rewuu.com/privacy` |
 | `REWUU_TERMS_URL` | Var | `https://rewuu.com/terms` |
@@ -94,8 +94,8 @@ The Worker is deployed on the Cloudflare Workers Free plan with no KV namespaces
 
 ## Webflow App settings
 
-- **Install / OAuth start URL:** `https://rewuu-webflow-app.madashti23.workers.dev/oauth/start`
-- **OAuth redirect URI:** `https://rewuu-webflow-app.madashti23.workers.dev/oauth/callback`
+- **Install / OAuth start URL:** `https://rewuu-feedback-forms.madashti23.workers.dev/oauth/start`
+- **OAuth redirect URI:** `https://rewuu-feedback-forms.madashti23.workers.dev/oauth/callback`
 - **Scopes:** `sites:read`, `custom_code:write`, `forms:read`
 
 ## License
