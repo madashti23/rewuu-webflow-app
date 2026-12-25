@@ -317,6 +317,7 @@ export function createWorker({ fetchImpl = (...args) => fetch(...args) } = {}) {
           client_secret: clientSecret.trim(),
           code,
           grant_type: 'authorization_code',
+          redirect_uri: redirectUriFor(env, request.url),
         }),
       });
     } catch {

@@ -193,6 +193,7 @@ test('GET /oauth/callback exchanges the code and lists authorized sites', async 
     client_secret: 'client-secret-test',
     code: 'auth-code',
     grant_type: 'authorization_code',
+    redirect_uri: REDIRECT_URI,
   });
   assert.equal(calls[1].url, WEBFLOW_SITES_URL);
   assert.equal(calls[1].init.method, 'GET');
